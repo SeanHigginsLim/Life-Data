@@ -1,0 +1,57 @@
+name: Update prices
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 */6 * * *'
+permissions:
+  contents: write
+jobs:
+  prices:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          cat > /tmp/prices.py <<'PY'
+          import io, json, subprocess, urllib.request, zipfile
+          # Daily DA Bantay Presyo prices, cleaned by the open-source tawad project
+          try:
+              import sys, io
+              subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'pandas'], check=True)
+              import pandas as pd
+              raw = urllib.request.urlopen('https://github.com/OrcaDS/tawad/releases/latest/download/tawad_gold_csv.zip', timeout=300).read()
+              z = zipfile.ZipFile(io.BytesIO(raw))
+              def table(key):
+                  name = [n for n in z.namelist() if key in n and n.endswith('.csv')][0]
+                  df = pd.read_csv(z.open(name), low_memory=False)
+                  print(name, list(df.columns))
+                  return df
+              m = table('fct_prices')
+              for dim in ('dim_commodity', 'dim_location'):
+                  d = table(dim)
+                  keys = [c for c in d.columns if c in m.columns]
+                  m = m.merge(d, on=keys, how='left')
+              def col(*words):
+                  for w in words:
+                      for c in m.columns:
+                          if w in c.lower() and not c.lower().endswith(('_id', '_key', '_sk')):
+                              return c
+                  raise KeyError(words)
+              date, price = col('price_date', 'date'), col('prevailing', 'price')
+              item, market = col('commodity_name', 'commodity', 'item'), col('market', 'location_name', 'location')
+              m[date] = pd.to_datetime(m[date])
+              m = m[(m[date] >= m[date].max() - pd.Timedelta(days=7)) & (m[price] > 0)].sort_values(date).groupby([item, market]).tail(1)
+              items = []
+              for n, g in m.groupby(item):
+                  low = g.loc[g[price].idxmin()]
+                  items.append({'n': str(n), 'avg': round(float(g[price].mean()), 2), 'min': float(low[price]), 'market': str(low[market])})
+              json.dump({'date': str(m[date].max().date()), 'items': items}, open('prices.json', 'w'))
+              print('prices', len(items))
+          except Exception as e:
+              raise SystemExit('Price data failed: ' + repr(e))
+          PY
+          python3 /tmp/prices.py
+      - run: |
+          git config user.name github-actions
+          git config user.email github-actions@users.noreply.github.com
+          git add prices.json
+          git diff --cached --quiet || (git commit -m "Update prices" && git push)
