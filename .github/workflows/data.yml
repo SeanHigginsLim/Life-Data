@@ -10,6 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - run: pip install pandas
       - run: |
           cat > /tmp/prices.py <<'PY'
           import io, json, subprocess, urllib.request, zipfile
